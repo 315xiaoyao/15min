@@ -47,6 +47,11 @@ INTERVAL_MAP = {
     "1d": "1d"
 }
 
+# 存储每个交易对的最后K线时间戳，用于判断K线闭合
+last_kline_timestamps = {}
+# 存储每个交易对的最后K线数据
+last_kline_data = {}
+
 def build_subscribe_message(symbols, interval):
     """
     构建Gate.io WebSocket订阅消息
@@ -61,7 +66,7 @@ def build_subscribe_message(symbols, interval):
     return json.dumps(subscribe_msg)
 from ma_macd_calculate import macd_update
 
-def convert_gateio_to_binance_format(gateio_data):
+def convert_gateio_to_binance_format(gateio_data, is_closed=False):
     """
     将Gate.io WebSocket数据格式转换为币安格式
     """
@@ -87,7 +92,7 @@ def convert_gateio_to_binance_format(gateio_data):
             'v': result.get('v', '0'),
             'q': '0',  # quote_volume
             'n': '0',  # trades_num
-            'x': result.get('complete', False),
+            'x': is_closed,  # 使用传入的闭合状态
             'V': '0',  # taker_buy_base_asset_volume
             'Q': '0'   # taker_buy_quote_asset_volume
         }
@@ -120,10 +125,31 @@ def on_message(ws, message):
         
         event = data.get('event', '')
         if event == 'update':
-            converted_data = convert_gateio_to_binance_format(data)
-            symbol = converted_data.get('s', 'UNKNOWN')
+            result = data.get('result', {})
+            symbol = result.get('n', '').replace('_', '')
+            current_timestamp = result.get('t', 0)
+            
+            # 获取上一次记录的时间戳
+            last_timestamp = last_kline_timestamps.get(symbol)
+            
+            if last_timestamp is not None:
+                # 如果时间戳变大，说明上一个K线已闭合
+                if current_timestamp > last_timestamp:
+                    # 处理上一个K线（闭合状态）
+                    if symbol in last_kline_data:
+                        logging.info(f"检测到K线闭合 | 交易对: {symbol} | 时间戳: {last_timestamp}")
+                        closed_data = convert_gateio_to_binance_format(last_kline_data[symbol], is_closed=True)
+                        macd_update(closed_data)
+            
+            # 更新记录
+            last_kline_timestamps[symbol] = current_timestamp
+            last_kline_data[symbol] = data.copy()
+            
+            # 处理当前K线（未闭合状态）
+            live_data = convert_gateio_to_binance_format(data, is_closed=False)
             logging.info(f"收到WebSocket数据 | 交易对: {symbol} | 事件类型: {event}")
-            macd_update(converted_data)
+            macd_update(live_data)
+        
         elif event == 'subscribe':
             logging.info(f"订阅成功: {data}")
         elif event == 'error':
