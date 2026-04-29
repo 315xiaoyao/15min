@@ -32,24 +32,81 @@ logging.basicConfig(
         )
     ]
 )
-# =========================
-# 第2步:获取需要监听的URL
-# 合约WS_URL = "wss://fstream.binance.com/ws/btcusdt@kline_15m"
-def duo_heyue_url(DEFAULT_SYMBOLS, INTERVAL):
-        # 定义拼接 WebSocket URL
-        # 构建订阅流列表，将每个交易对转换为小写并添加K线订阅格式
-    streams = [
-        f"{s.lower()}@kline_{INTERVAL}"
-        # f"btcusdt@markPrice@1s", 支持定义时间,每秒传1份数据，但是没有闭合k线数据
-        for s in DEFAULT_SYMBOLS
-        ]
-    if not streams:
-        print("⚠️ 获取监听合约URL失败")
-        return
-    WS_URL = "wss://fstream.binance.com/market/ws/" + "/".join(streams)
-    print(f"✅合约URL: {WS_URL}")
-    return WS_URL
+
+# Gate.io 合约 WebSocket URL
+WS_URL = "wss://fx-ws.gateio.ws/v4/ws/usdt"
+
+# Gate.io 时间间隔映射
+INTERVAL_MAP = {
+    "1m": "1m",
+    "5m": "5m",
+    "15m": "15m",
+    "30m": "30m",
+    "1h": "1h",
+    "4h": "4h",
+    "1d": "1d"
+}
+
+def build_subscribe_message(symbols, interval):
+    """
+    构建Gate.io WebSocket订阅消息
+    """
+    channel = f"futures.candlesticks.{interval}"
+    subscribe_msg = {
+        "time": int(time.time()),
+        "channel": channel,
+        "event": "subscribe",
+        "payload": symbols
+    }
+    return json.dumps(subscribe_msg)
 from ma_macd_calculate import macd_update
+
+def convert_gateio_to_binance_format(gateio_data):
+    """
+    将Gate.io WebSocket数据格式转换为币安格式
+    """
+    result = gateio_data.get('result', {})
+    symbol = result.get('n', '').replace('_', '')
+    interval = result.get('interval', INTERVAL)
+    start_time = result.get('t', 0) * 1000  # 转换为毫秒
+    end_time = start_time + get_interval_ms(interval)
+    
+    return {
+        'e': 'kline',
+        'E': int(time.time() * 1000),  # 当前时间戳(毫秒)
+        's': symbol,
+        'k': {
+            't': start_time,
+            'T': end_time,
+            's': symbol,
+            'i': interval,
+            'o': result.get('o', '0'),
+            'c': result.get('c', '0'),
+            'h': result.get('h', '0'),
+            'l': result.get('l', '0'),
+            'v': result.get('v', '0'),
+            'q': '0',  # quote_volume
+            'n': '0',  # trades_num
+            'x': result.get('complete', False),
+            'V': '0',  # taker_buy_base_asset_volume
+            'Q': '0'   # taker_buy_quote_asset_volume
+        }
+    }
+
+def get_interval_ms(interval):
+    """
+    获取时间间隔对应的毫秒数
+    """
+    interval_map = {
+        "1m": 60 * 1000,
+        "5m": 5 * 60 * 1000,
+        "15m": 15 * 60 * 1000,
+        "30m": 30 * 60 * 1000,
+        "1h": 60 * 60 * 1000,
+        "4h": 4 * 60 * 60 * 1000,
+        "1d": 24 * 60 * 60 * 1000
+    }
+    return interval_map.get(interval, 15 * 60 * 1000)
 
 def on_message(ws, message):
     """
@@ -60,29 +117,18 @@ def on_message(ws, message):
     try:
         logging.debug(f"收到原始消息: {message}")
         data = json.loads(message)
-        logging.info(f"收到WebSocket数据 | 交易对: {data.get('s', 'UNKNOWN')} | 事件类型: {data.get('e', 'UNKNOWN')}")
-        macd_update(data)
-
-        if 'k' in data:
-            event_type = data['e']
-            event_time = data['E']
-            kline = data['k']
-            symbol = kline['s']
-            interval = kline['i']
-            start_time = kline['t']
-            end_time = kline['T']
-            open_price = kline['o']
-            close_price = kline['c']
-            high_price = kline['h']
-            low_price = kline['l']
-            volume = kline['v']
-            quote_volume = kline['q']
-            trades_num = kline['n']
-            is_closed = kline['x']
-            taker_buy_base_asset_volume = kline['V']
-            taker_buy_quote_asset_volume = kline['Q']
-            event_time_Beijing = ts_ms_to_beijing(event_time)
-            end_time_Beijing = ts_ms_to_beijing(end_time)
+        
+        event = data.get('event', '')
+        if event == 'update':
+            converted_data = convert_gateio_to_binance_format(data)
+            symbol = converted_data.get('s', 'UNKNOWN')
+            logging.info(f"收到WebSocket数据 | 交易对: {symbol} | 事件类型: {event}")
+            macd_update(converted_data)
+        elif event == 'subscribe':
+            logging.info(f"订阅成功: {data}")
+        elif event == 'error':
+            logging.error(f"WebSocket错误: {data}")
+        
     except Exception as e:
         logging.exception(f"处理WebSocket消息异常: {e}")
 
@@ -105,15 +151,17 @@ def on_open(ws):
     :param ws: WebSocket连接对象
     """
     logging.info("WebSocket连接已建立")
+    subscribe_msg = build_subscribe_message(DEFAULT_SYMBOLS, INTERVAL)
+    ws.send(subscribe_msg)
+    logging.info(f"已发送订阅消息: {subscribe_msg}")
 
 def create_ws():
     """
     创建WebSocket连接对象
     :return: WebSocketApp对象
     """
-    ws_url = duo_heyue_url(DEFAULT_SYMBOLS, INTERVAL)
     return websocket.WebSocketApp(
-        ws_url,  # WebSocket订阅URL
+        WS_URL,  # Gate.io WebSocket URL
         on_open=on_open,      # 连接建立时的回调
         on_message=on_message, # 接收到消息时的回调
         on_error=on_error,    # 发生错误时的回调

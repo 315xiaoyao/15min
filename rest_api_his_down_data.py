@@ -5,16 +5,17 @@ import logging
 from beijing_time import ts_ms_to_beijing
 from config import INTERVAL,DEFAULT_SYMBOLS,HISTORY_KLINE_LIMIT
 
+# Gate.io 合约 REST API URL
+GATEIO_FUTURES_KLINE_URL = "https://api.gateio.ws/api/v4/futures/usdt/candlesticks"
+
 def get_down_klines_data(symbol):
     try:
-        # 内联 fetch_fapi_klines 逻辑
-        FAPI_KLINE_URL = "https://fapi.binance.com/fapi/v1/klines"
         params = {
-                "symbol": symbol,
-                "interval": INTERVAL,
-                "limit": HISTORY_KLINE_LIMIT,
+            "contract": symbol,
+            "interval": INTERVAL,
+            "limit": HISTORY_KLINE_LIMIT,
         }
-        resp = requests.get(FAPI_KLINE_URL, params=params, timeout=10)
+        resp = requests.get(GATEIO_FUTURES_KLINE_URL, params=params, timeout=10)
         resp.raise_for_status()
         raw_klines = resp.json()
         # print('raw_klines=',raw_klines)
@@ -24,16 +25,15 @@ def get_down_klines_data(symbol):
                 kline_data = {
                     "symbol": symbol,
                     "interval": INTERVAL,
-                    "open_time": int(kline[0]),
+                    "open_time": int(kline[0]) * 1000,  # 转换为毫秒
                     "open": float(kline[1]),
                     "high": float(kline[2]),
                     "low": float(kline[3]),
                     "close": float(kline[4]),
                     "volume": float(kline[5]),
-                    "close_time": int(kline[6]),
+                    "close_time": (int(kline[0]) + get_interval_seconds(INTERVAL)) * 1000,
                     "closed": True
                 }
-                # 添加北京时间字段,只是时间转换好查看，不参与计算逻辑
                 kline_data['start_time'] = ts_ms_to_beijing(kline_data['open_time'])
                 kline_data['end_time'] = ts_ms_to_beijing(kline_data['close_time'])
                 formatted_klines.append(kline_data)
@@ -43,6 +43,21 @@ def get_down_klines_data(symbol):
         
     except Exception as e:
         logging.error(f"[ERROR] {symbol} 失败: {e}") 
+
+def get_interval_seconds(interval):
+    """
+    获取时间间隔对应的秒数
+    """
+    interval_map = {
+        "1m": 60,
+        "5m": 5 * 60,
+        "15m": 15 * 60,
+        "30m": 30 * 60,
+        "1h": 60 * 60,
+        "4h": 4 * 60 * 60,
+        "1d": 24 * 60 * 60
+    }
+    return interval_map.get(interval, 15 * 60)
 
 if __name__ == "__main__":
     logging.info("开始下载-->15分钟K线历史数据")
