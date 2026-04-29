@@ -1,0 +1,3 @@
+2026-04-24 23:44:54,333 - ma_macd_gongzhen - INFO - 🚀 共振检测服务启动，订阅主题：15min_jiaocha_ma_macd
+2026-04-24 23:44:54,333 - ma_macd_gongzhen - INFO - 📋 消费者组：15min-gongzhen-consumer-v1
+2026-04-24 23:44:54,334 - ma_macd_gongzhen - INFO - ⏱️ 延迟确认时间：10秒
